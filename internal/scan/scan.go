@@ -60,7 +60,7 @@ func Scan(ctx context.Context, root string, opts Options, onProgress func(Progre
 		return nil, err
 	}
 
-	w := newWalker(ctx, ignoreFunc(opts), opts.FollowSymlinks)
+	w := newWalker(ctx, ignoreFunc(opts, systemSkips(absRoot)), opts.FollowSymlinks)
 
 	stop := make(chan struct{})
 	defer close(stop)
@@ -140,8 +140,12 @@ func collect(root *node, minSize int64) []model.DirStat {
 	return out
 }
 
-func ignoreFunc(opts Options) func(name, path string) bool {
-	ignorePaths := make(map[string]struct{}, len(opts.IgnorePaths))
+// ignoreFunc skips the configured names and paths, plus extra absolute paths.
+func ignoreFunc(opts Options, extra []string) func(name, path string) bool {
+	ignorePaths := make(map[string]struct{}, len(opts.IgnorePaths)+len(extra))
+	for _, p := range extra {
+		ignorePaths[p] = struct{}{}
+	}
 	for _, p := range opts.IgnorePaths {
 		if abs, err := filepath.Abs(ExpandHome(p)); err == nil {
 			ignorePaths[abs] = struct{}{}

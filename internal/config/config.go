@@ -15,7 +15,7 @@ import (
 
 // Config controls what gets scanned and how much history is kept.
 type Config struct {
-	// Roots are the directories to scan. Defaults to the user's home directory.
+	// Roots are the directories to scan. Defaults to the whole disk, /.
 	Roots []string `json:"roots"`
 	// IgnoreNames are directory base names skipped anywhere in the tree.
 	IgnoreNames []string `json:"ignore_names"`
@@ -35,12 +35,8 @@ type Config struct {
 
 // Default returns the configuration used when no config file exists.
 func Default() Config {
-	home, err := os.UserHomeDir()
-	if err != nil {
-		home = "."
-	}
 	return Config{
-		Roots:          []string{home},
+		Roots:          []string{"/"},
 		IgnoreNames:    []string{},
 		IgnorePaths:    []string{},
 		MinDirSize:     scan.DefaultMinDirSize,

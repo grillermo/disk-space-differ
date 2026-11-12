@@ -228,7 +228,7 @@ Written to `~/.config/disk-space-differ/config.json` by `--init-config`:
 
 ```json
 {
-  "roots": ["/Users/you"],
+  "roots": ["/"],
   "ignore_names": [],
   "ignore_paths": [],
   "min_dir_size": 1048576,
@@ -239,7 +239,11 @@ Written to `~/.config/disk-space-differ/config.json` by `--init-config`:
 }
 ```
 
-- **`roots`** — what to scan. Defaults to your home directory. `~` is expanded.
+- **`roots`** — what to scan. Defaults to the whole disk, `/`. `~` is expanded.
+  A scan that contains `/Volumes` skips the volumes mounted there (external
+  drives, disk images), and on macOS it skips the `/System/Volumes/Data` copy
+  of each firmlinked folder (`/Users`, `/Applications`, …) so those are walked
+  once. Name a volume as a root to scan it.
 - **`ignore_names`** — directory names skipped anywhere, e.g. `["node_modules"]`.
 - **`min_dir_size`** — directories smaller than this are folded into their
   nearest recorded ancestor instead of getting their own row. This is the main
