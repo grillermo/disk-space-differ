@@ -28,10 +28,6 @@ const (
 	// bar, which is what answers "which of these is the problem" at a glance.
 	colBar   = 6
 	colShare = 4
-
-	// chromeLines counts the header, summary, column headings and help bar
-	// that sit around the scrollable rows.
-	chromeLines = 9
 )
 
 // View renders the current screen.
@@ -64,21 +60,38 @@ func (m *Model) viewScanning() string {
 	}
 
 	var b strings.Builder
-	b.WriteString("\n  ")
-	b.WriteString(m.spinner.View())
-	b.WriteString(titleStyle.Render(" scanning "))
-	b.WriteString(accentTxt.Render(prettyPath(root)))
+	countStr := ""
 	if counted {
-		b.WriteString(subtleTxt.Render(fmt.Sprintf("  (%d/%d)", m.scanningRoot+1, len(m.roots))))
+		countStr = subtleTxt.Render(fmt.Sprintf("  (%d/%d)", m.scanningRoot+1, len(m.roots)))
 	}
-	b.WriteString("\n\n     ")
-	b.WriteString(subtleTxt.Render(fmt.Sprintf(
-		"%s items · %s",
-		withThousands(m.progress.ItemCount), humanize.Bytes(m.progress.TotalUsage),
-	)))
+	pretty := prettyPath(root)
+	head := "  " + m.spinner.View() + titleStyle.Render(" scanning ") + accentTxt.Render(pretty) + countStr
+	if m.width > 0 && lipgloss.Width(head) > m.width {
+		b.WriteString("\n  " + m.spinner.View() + titleStyle.Render(" scanning") + countStr)
+		b.WriteString("\n     " + accentTxt.Render(humanize.Truncate(pretty, max(1, m.width-6))))
+	} else {
+		b.WriteString("\n" + head)
+	}
+
+	stats := []string{
+		subtleTxt.Render(withThousands(m.progress.ItemCount) + " items"),
+		subtleTxt.Render(humanize.Bytes(m.progress.TotalUsage)),
+	}
+	statW := 0
+	if m.width > 0 {
+		statW = max(1, m.width-6)
+	}
+	b.WriteString("\n")
+	for _, line := range wrapHints(stats, subtleTxt.Render(" · "), statW) {
+		b.WriteString("\n     " + line)
+	}
 	if m.progress.CurrentItem != "" {
+		itemW := 20
+		if m.width > 0 {
+			itemW = max(1, m.width-8)
+		}
 		b.WriteString("\n     ")
-		b.WriteString(subtleTxt.Render(humanize.Truncate(m.progress.CurrentItem, max(20, m.width-8))))
+		b.WriteString(subtleTxt.Render(humanize.Truncate(m.progress.CurrentItem, itemW)))
 	}
 	b.WriteString("\n\n  ")
 	b.WriteString(helpBar.Render("q cancel"))
@@ -87,29 +100,64 @@ func (m *Model) viewScanning() string {
 }
 
 func (m *Model) viewError() string {
-	return "\n  " + dangerTxt.Render("scan failed") + "\n\n  " +
-		subtleTxt.Render(m.err.Error()) + "\n\n  " + helpBar.Render("q quit") + "\n"
+	errW := 0
+	if m.width > 0 {
+		errW = max(1, m.width-3)
+	}
+	var errLines []string
+	for _, line := range wrapText(m.err.Error(), errW) {
+		errLines = append(errLines, "  "+subtleTxt.Render(line))
+	}
+	return "\n  " + dangerTxt.Render("scan failed") + "\n\n" +
+		strings.Join(errLines, "\n") + "\n\n  " + helpBar.Render("q quit") + "\n"
 }
 
 // viewNeedScan explains why a run without -scan has nothing to show and offers the only
 // two ways forward: scan now, or leave the database untouched and quit.
 func (m *Model) viewNeedScan() string {
-	lines := []string{
-		warnTxt.Render("Nothing to compare yet"),
-		"",
-		subtleTxt.Render("Comparing needs two recorded scans: one to be the baseline,"),
-		subtleTxt.Render("one to measure against it. Without -scan only what is stored is read."),
-		"",
+	inner := m.confirmInnerWidth()
+
+	var lines []string
+	for _, l := range wrapText("Nothing to compare yet", inner) {
+		lines = append(lines, warnTxt.Render(l))
 	}
-	for _, r := range m.needScan {
-		lines = append(lines, accentTxt.Render(prettyPath(r.root))+
-			subtleTxt.Render(fmt.Sprintf("  %d of 2 scans recorded", r.stored)))
-	}
-	lines = append(lines,
-		"",
-		"  "+accentTxt.Render("s")+subtleTxt.Render(" scan now")+
-			"    "+accentTxt.Render("q")+subtleTxt.Render(" quit"),
+	lines = append(lines, "")
+
+	const (
+		explain1 = "Comparing needs two recorded scans: one to be the baseline,"
+		explain2 = "one to measure against it. Without -scan only what is stored is read."
 	)
+	if inner == 0 || inner >= len(explain2) {
+		lines = append(lines, subtleTxt.Render(explain1), subtleTxt.Render(explain2))
+	} else {
+		for _, l := range wrapText(explain1+" "+explain2, inner) {
+			lines = append(lines, subtleTxt.Render(l))
+		}
+	}
+	lines = append(lines, "")
+
+	for _, r := range m.needScan {
+		pretty := prettyPath(r.root)
+		note := fmt.Sprintf("%d of 2 scans recorded", r.stored)
+		combined := accentTxt.Render(pretty) + subtleTxt.Render("  "+note)
+		if inner == 0 || lipgloss.Width(combined) <= inner {
+			lines = append(lines, combined)
+			continue
+		}
+		for _, l := range wrapText(pretty, inner) {
+			lines = append(lines, accentTxt.Render(l))
+		}
+		for _, l := range wrapText(note, inner) {
+			lines = append(lines, subtleTxt.Render(l))
+		}
+	}
+	lines = append(lines, "")
+
+	opts := []string{
+		accentTxt.Render("s") + subtleTxt.Render(" scan now"),
+		accentTxt.Render("q") + subtleTxt.Render(" quit"),
+	}
+	lines = append(lines, renderIndentedOptions(opts, inner)...)
 
 	box := confirmBox.Render(strings.Join(lines, "\n"))
 	if m.width > 0 && m.height > 0 {
@@ -120,47 +168,106 @@ func (m *Model) viewNeedScan() string {
 
 func (m *Model) viewConfirm() string {
 	target := m.deleteTarget
+	inner := m.confirmInnerWidth()
 
-	body := strings.Join([]string{
-		dangerTxt.Render("Permanently delete this directory?"),
-		"",
-		accentTxt.Render(prettyPath(target.Path)),
-		subtleTxt.Render(fmt.Sprintf("%s will be freed · %s",
-			humanize.Bytes(target.Usage), "this cannot be undone")),
-		"",
-		"  " + dangerTxt.Render("y") + subtleTxt.Render(" delete") +
-			"    " + dangerTxt.Render("Y") + subtleTxt.Render(" delete and rescan") +
-			"    " + accentTxt.Render("any other key") + subtleTxt.Render(" cancel"),
-	}, "\n")
+	var lines []string
+	for _, l := range wrapText("Permanently delete this directory?", inner) {
+		lines = append(lines, dangerTxt.Render(l))
+	}
+	lines = append(lines, "")
+	for _, l := range wrapText(prettyPath(target.Path), inner) {
+		lines = append(lines, accentTxt.Render(l))
+	}
+	warnParts := []string{
+		subtleTxt.Render(humanize.Bytes(target.Usage) + " will be freed"),
+		subtleTxt.Render("this cannot be undone"),
+	}
+	lines = append(lines, wrapHints(warnParts, subtleTxt.Render(" · "), inner)...)
+	lines = append(lines, "")
 
-	box := confirmBox.Render(body)
+	opts := []string{
+		dangerTxt.Render("y") + subtleTxt.Render(" delete"),
+		dangerTxt.Render("Y") + subtleTxt.Render(" delete and rescan"),
+		accentTxt.Render("any other key") + subtleTxt.Render(" cancel"),
+	}
+	lines = append(lines, renderIndentedOptions(opts, inner)...)
+
+	box := confirmBox.Render(strings.Join(lines, "\n"))
 	if m.width > 0 && m.height > 0 {
 		return lipgloss.Place(m.width, m.height, lipgloss.Center, lipgloss.Center, box)
 	}
 	return "\n" + box + "\n"
 }
 
+// confirmInnerWidth is the usable width inside confirmBox's border and padding,
+// or 0 when the terminal width is unknown.
+func (m *Model) confirmInnerWidth() int {
+	if m.width == 0 {
+		return 0
+	}
+	return max(1, m.width-confirmBox.GetHorizontalFrameSize())
+}
+
+// renderIndentedOptions lays out a modal's key options with a two-space indent,
+// breaking between options rather than splitting a key from its label.
+func renderIndentedOptions(opts []string, inner int) []string {
+	optW := 0
+	if inner > 0 {
+		optW = max(1, inner-2)
+	}
+	wrapped := wrapHints(opts, "    ", optW)
+	for i, line := range wrapped {
+		wrapped[i] = "  " + line
+	}
+	return wrapped
+}
+
 func (m *Model) viewTable() string {
 	var b strings.Builder
 
-	b.WriteString(m.renderHeader())
-	b.WriteString(m.renderSummaries())
-	b.WriteString(m.renderQueryLine())
-
+	header := m.renderHeader()
+	summaries := m.renderSummaries()
+	query := m.renderQueryLine()
 	pathWidth := m.pathWidth()
-	b.WriteString(m.renderColumnHeadings(pathWidth))
+	headings := m.renderColumnHeadings(pathWidth)
+	footer := m.renderFooter(m.renderHelp())
+
+	b.WriteString(header)
+	b.WriteString(summaries)
+	b.WriteString(query)
+	b.WriteString(headings)
 
 	if len(m.rows) == 0 {
-		b.WriteString("\n  " + subtleTxt.Render(m.emptyTable()) + "\n")
+		b.WriteString(m.renderEmpty(m.emptyTable()))
 	} else {
-		visible := m.visibleRows()
+		visible := m.visibleForChrome(header, summaries, query, headings, footer)
 		end := min(m.table.offset+visible, len(m.rows))
 		for i := m.table.offset; i < end; i++ {
 			b.WriteString(m.renderRow(i, pathWidth))
 		}
 	}
 
-	b.WriteString(m.renderFooter(m.renderHelp()))
+	b.WriteString(footer)
+	return b.String()
+}
+
+// renderEmpty lays out an empty-list message, breaking at ` · ` separators on
+// narrow terminals so the hint stays readable.
+func (m *Model) renderEmpty(msg string) string {
+	parts := strings.Split(msg, " · ")
+	styled := make([]string, len(parts))
+	for i, p := range parts {
+		styled[i] = subtleTxt.Render(p)
+	}
+	maxW := 0
+	if m.width > 0 {
+		maxW = max(1, m.width-3)
+	}
+	var b strings.Builder
+	b.WriteString("\n")
+	for _, line := range wrapHints(styled, subtleTxt.Render(" · "), maxW) {
+		b.WriteString("  " + line + "\n")
+	}
 	return b.String()
 }
 
@@ -184,30 +291,66 @@ func (m *Model) emptyTable() string {
 func (m *Model) viewInspect() string {
 	var b strings.Builder
 
-	b.WriteString(m.renderHeader())
-	b.WriteString(m.renderInspectSummary())
-	b.WriteString(m.renderQueryLine())
+	header := m.renderHeader()
+	summary := m.renderInspectSummary()
+	query := m.renderQueryLine()
+	layout := m.inspectLayout()
+	headings := m.renderInspectHeadings(layout)
+	footer := m.renderFooter(m.renderInspectHelp())
 
-	nameWidth := m.nameWidth()
-	b.WriteString(m.renderInspectHeadings(nameWidth))
+	b.WriteString(header)
+	b.WriteString(summary)
+	b.WriteString(query)
+	b.WriteString(headings)
 
 	if len(m.entries) == 0 {
 		empty := "nothing recorded in this folder"
 		if len(m.contents) > 0 {
 			empty = "no rows match the filter · esc to clear it"
 		}
-		b.WriteString("\n  " + subtleTxt.Render(empty) + "\n")
+		b.WriteString(m.renderEmpty(empty))
 	} else {
 		total := m.inspectUsage()
-		visible := m.visibleEntries()
+		visible := m.visibleForChrome(header, summary, query, headings, footer)
 		end := min(m.browse.offset+visible, len(m.entries))
 		for i := m.browse.offset; i < end; i++ {
-			b.WriteString(m.renderEntry(i, nameWidth, total))
+			b.WriteString(m.renderEntry(i, layout, total))
 		}
 	}
 
-	b.WriteString(m.renderFooter(m.renderInspectHelp()))
+	b.WriteString(footer)
 	return b.String()
+}
+
+// inspectCols describes which optional columns fit alongside SIZE and HOLDS.
+// On narrow terminals the fixed columns alone would exceed the width and leave
+// no room for directory names, so lower-priority columns drop out in order.
+type inspectCols struct {
+	showChange bool
+	showTag    bool
+	showBar    bool
+	showShare  bool
+	nameWidth  int
+}
+
+func (m *Model) inspectLayout() inspectCols {
+	fullFixed := colSize + colDelta + colTag + colBar + colShare + 5*(gutter/2) + 2
+	if m.width == 0 {
+		return inspectCols{showChange: true, showTag: true, showBar: true, showShare: true, nameWidth: 48}
+	}
+	if m.width-fullFixed >= 16 {
+		return inspectCols{showChange: true, showTag: true, showBar: true, showShare: true, nameWidth: m.width - fullFixed}
+	}
+	noBarFixed := colSize + colDelta + colTag + colShare + 4*(gutter/2) + 2
+	if m.width-noBarFixed >= 14 {
+		return inspectCols{showChange: true, showTag: true, showShare: true, nameWidth: m.width - noBarFixed}
+	}
+	compactFixed := colSize + colTag + colShare + 3*(gutter/2) + 2
+	if m.width-compactFixed >= 12 {
+		return inspectCols{showTag: true, showShare: true, nameWidth: m.width - compactFixed}
+	}
+	minFixed := colSize + gutter/2 + 2
+	return inspectCols{nameWidth: max(1, m.width-minFixed)}
 }
 
 // renderInspectSummary names the directory being read and totals what it holds.
@@ -222,52 +365,90 @@ func (m *Model) renderInspectSummary() string {
 			lipgloss.PlaceHorizontal(colDelta, lipgloss.Right, humanize.SignedBytes(usage-prev)))
 	}
 
+	pathText := prettyPath(m.inspectPath())
 	line := fmt.Sprintf("%s  %s  %s",
 		change,
 		lipgloss.NewStyle().Foreground(colHeadFG).Render(
-			pad(prettyPath(m.inspectPath()), max(18, m.nameWidth()))),
+			pad(pathText, max(18, m.inspectLayout().nameWidth))),
 		subtleTxt.Render(fmt.Sprintf("%s here · %d items", humanize.Bytes(usage), len(m.contents))),
 	)
-	return " " + summaryBox.Render(line) + "\n"
+
+	inner := 0
+	if m.width > 0 {
+		inner = max(1, m.width-3)
+	}
+	if inner == 0 || lipgloss.Width(line) <= inner {
+		return " " + summaryBox.Render(line) + "\n"
+	}
+
+	if m.inspectBaseline() {
+		change = subtleTxt.Render("baseline")
+	}
+	pathBudget := max(1, inner-lipgloss.Width(change)-2)
+	first := change + "  " + lipgloss.NewStyle().Foreground(colHeadFG).Render(humanize.Truncate(pathText, pathBudget))
+	stats := []string{
+		subtleTxt.Render(humanize.Bytes(usage) + " here"),
+		subtleTxt.Render(fmt.Sprintf("%d items", len(m.contents))),
+	}
+	boxLines := append([]string{first}, wrapHints(stats, subtleTxt.Render(" · "), inner)...)
+	return indent(" ", summaryBox.Render(strings.Join(boxLines, "\n"))) + "\n"
 }
 
-func (m *Model) renderInspectHeadings(nameWidth int) string {
-	head := strings.Join([]string{
-		padLeft("SIZE", colSize),
-		padLeft("CHANGE", colDelta),
-		pad("", colTag),
-		pad("SHARE", colBar),
-		pad("", colShare),
-		pad("HOLDS", nameWidth),
-	}, strings.Repeat(" ", gutter/2))
+func (m *Model) renderInspectHeadings(layout inspectCols) string {
+	cols := []string{padLeft("SIZE", colSize)}
+	if layout.showChange {
+		cols = append(cols, padLeft("CHANGE", colDelta))
+	}
+	if layout.showTag {
+		cols = append(cols, pad("", colTag))
+	}
+	if layout.showBar {
+		cols = append(cols, pad("SHARE", colBar))
+		if layout.showShare {
+			cols = append(cols, pad("", colShare))
+		}
+	} else if layout.showShare {
+		cols = append(cols, padLeft("%", colShare))
+	}
+	cols = append(cols, pad("HOLDS", layout.nameWidth))
 
+	head := strings.Join(cols, strings.Repeat(" ", gutter/2))
 	return " " + headerRow.Width(max(0, m.width-2)).Render(head) + "\n"
 }
 
-func (m *Model) renderEntry(i, nameWidth int, total int64) string {
+func (m *Model) renderEntry(i int, layout inspectCols, total int64) string {
 	e := m.entries[i]
 
-	size := subtleTxt.Render(padLeft(humanize.Bytes(e.Usage), colSize))
+	cols := []string{subtleTxt.Render(padLeft(humanize.Bytes(e.Usage), colSize))}
 
-	delta := e.Usage - e.PrevUsage
-	changeText := "—"
-	if delta != 0 && !m.inspectBaseline() {
-		changeText = humanize.SignedBytes(delta)
-	}
-	change := deltaStyle(delta).Render(padLeft(changeText, colDelta))
-
-	tag := pad("", colTag)
-	switch {
-	case m.deleted[e.Path] && !e.Files:
-		tag = shrankTxt.Render(pad("del", colTag))
-	case e.Kind == model.Added:
-		tag = warnTxt.Render(pad("new", colTag))
-	case e.Kind == model.Removed:
-		tag = subtleTxt.Render(pad("gone", colTag))
+	if layout.showChange {
+		delta := e.Usage - e.PrevUsage
+		changeText := "—"
+		if delta != 0 && !m.inspectBaseline() {
+			changeText = humanize.SignedBytes(delta)
+		}
+		cols = append(cols, deltaStyle(delta).Render(padLeft(changeText, colDelta)))
 	}
 
-	bar := subtleTxt.Render(shareBar(e.Usage, total, colBar))
-	share := subtleTxt.Render(padLeft(sharePercent(e.Usage, total), colShare))
+	if layout.showTag {
+		tag := pad("", colTag)
+		switch {
+		case m.deleted[e.Path] && !e.Files:
+			tag = shrankTxt.Render(pad("del", colTag))
+		case e.Kind == model.Added:
+			tag = warnTxt.Render(pad("new", colTag))
+		case e.Kind == model.Removed:
+			tag = subtleTxt.Render(pad("gone", colTag))
+		}
+		cols = append(cols, tag)
+	}
+
+	if layout.showBar {
+		cols = append(cols, subtleTxt.Render(shareBar(e.Usage, total, colBar)))
+	}
+	if layout.showShare {
+		cols = append(cols, subtleTxt.Render(padLeft(sharePercent(e.Usage, total), colShare)))
+	}
 
 	nameStyle := lipgloss.NewStyle().Foreground(colHeadFG)
 	if e.Files {
@@ -275,10 +456,10 @@ func (m *Model) renderEntry(i, nameWidth int, total int64) string {
 	} else if m.deleted[e.Path] {
 		nameStyle = subtleTxt.Strikethrough(true)
 	}
-	name := nameStyle.Render(pad(m.entryName(e, nameWidth), nameWidth))
+	cols = append(cols, nameStyle.Render(pad(m.entryName(e, layout.nameWidth), layout.nameWidth)))
 
 	sep := strings.Repeat(" ", gutter/2)
-	line := strings.Join([]string{size, change, tag, bar, share, name}, sep)
+	line := strings.Join(cols, sep)
 
 	if i == m.browse.cursor {
 		return " " + selectedRow.Width(max(0, m.width-2)).Render(line) + "\n"
@@ -333,7 +514,8 @@ func sharePercent(part, total int64) string {
 func (m *Model) renderHeader() string {
 	left := titleStyle.Render("disk-space-differ")
 
-	var right string
+	var rightText string
+	rightStyle := subtleTxt
 	if len(m.results) > 0 && m.results[0].Previous != nil {
 		res := m.results[0]
 		// The window is named only once it is wider than the default, so the
@@ -342,17 +524,35 @@ func (m *Model) renderHeader() string {
 		if res.Scans > report.MinScans {
 			span = fmt.Sprintf("last %d scans · ", res.Scans)
 		}
-		right = subtleTxt.Render(span + "comparing a scan from " + humanize.Since(res.Current.StartedAt) + " with one from " + humanize.Since(res.Previous.StartedAt))
+		rightText = span + "comparing a scan from " + humanize.Since(res.Current.StartedAt) + " with one from " + humanize.Since(res.Previous.StartedAt)
 	} else {
-		right = warnTxt.Render("first run · baseline recorded")
+		rightText = "first run · baseline recorded"
+		rightStyle = warnTxt
 	}
 
-	return "\n " + spread(left, right, max(0, m.width-2)) + "\n"
+	right := rightStyle.Render(rightText)
+	if m.width == 0 || lipgloss.Width(left)+1+lipgloss.Width(right) <= max(0, m.width-2) {
+		return "\n " + spread(left, right, max(0, m.width-2)) + "\n"
+	}
+
+	avail := max(1, m.width-2)
+	var b strings.Builder
+	b.WriteString("\n " + left + "\n")
+	for _, line := range wrapText(rightText, avail) {
+		b.WriteString(" " + rightStyle.Render(line) + "\n")
+	}
+	return b.String()
 }
 
 // renderSummaries shows one line per scanned root: how much it moved overall,
 // how big it is now, and how long the scan took.
 func (m *Model) renderSummaries() string {
+	inner := 0
+	if m.width > 0 {
+		// One leading space plus summaryBox's horizontal padding (1 on each side).
+		inner = max(1, m.width-3)
+	}
+
 	var b strings.Builder
 	for _, res := range m.results {
 		var change string
@@ -363,10 +563,11 @@ func (m *Model) renderSummaries() string {
 				lipgloss.PlaceHorizontal(colDelta, lipgloss.Right, humanize.SignedBytes(res.TotalDelta())))
 		}
 
+		rootText := prettyPath(res.Root)
 		line := fmt.Sprintf("%s  %s  %s",
 			change,
 			lipgloss.NewStyle().Foreground(colHeadFG).Render(
-				pad(prettyPath(res.Root), max(18, m.pathWidth()/2))),
+				pad(rootText, max(18, m.pathWidth()/2))),
 			subtleTxt.Render(fmt.Sprintf("%s total · %s items · scanned in %s",
 				humanize.Bytes(res.Current.TotalUsage),
 				withThousands(res.Current.ItemCount),
@@ -375,7 +576,27 @@ func (m *Model) renderSummaries() string {
 		if res.Current.Unreadable > 0 {
 			line += warnTxt.Render(fmt.Sprintf("  · %d unreadable", res.Current.Unreadable))
 		}
-		b.WriteString(" " + summaryBox.Render(line) + "\n")
+
+		if inner == 0 || lipgloss.Width(line) <= inner {
+			b.WriteString(" " + summaryBox.Render(line) + "\n")
+			continue
+		}
+
+		if res.Baseline {
+			change = subtleTxt.Render("baseline")
+		}
+		pathBudget := max(1, inner-lipgloss.Width(change)-2)
+		first := change + "  " + lipgloss.NewStyle().Foreground(colHeadFG).Render(humanize.Truncate(rootText, pathBudget))
+		stats := []string{
+			subtleTxt.Render(humanize.Bytes(res.Current.TotalUsage) + " total"),
+			subtleTxt.Render(withThousands(res.Current.ItemCount) + " items"),
+			subtleTxt.Render("scanned in " + humanize.Duration(res.Current.Duration)),
+		}
+		if res.Current.Unreadable > 0 {
+			stats = append(stats, warnTxt.Render(fmt.Sprintf("%d unreadable", res.Current.Unreadable)))
+		}
+		boxLines := append([]string{first}, wrapHints(stats, subtleTxt.Render(" · "), inner)...)
+		b.WriteString(indent(" ", summaryBox.Render(strings.Join(boxLines, "\n"))) + "\n")
 	}
 	return b.String()
 }
@@ -452,29 +673,81 @@ func deltaText(row model.GrowthRow, view viewMode) string {
 }
 
 func (m *Model) renderFooter(help string) string {
-	if m.status != "" {
-		return "\n " + accentTxt.Render(m.status) + "\n" + help
+	if m.status == "" {
+		return "\n" + help
 	}
-	return "\n" + help
+	avail := 0
+	if m.width > 0 {
+		avail = max(1, m.width-2)
+	}
+	var b strings.Builder
+	b.WriteString("\n")
+	for _, line := range wrapText(m.status, avail) {
+		b.WriteString(" " + accentTxt.Render(line) + "\n")
+	}
+	b.WriteString(help)
+	return b.String()
 }
 
 func (m *Model) renderHelp() string {
-	position := ""
+	var items []string
 	if len(m.rows) > 0 {
-		position = fmt.Sprintf("%d/%d · ", m.table.cursor+1, len(m.rows))
+		items = append(items, subtleTxt.Render(fmt.Sprintf("%d/%d", m.table.cursor+1, len(m.rows))))
 	}
 	if m.filter.editing {
-		return " " + helpBar.Render(position+accentTxt.Render("filter")+
-			subtleTxt.Render(" · "+filterKeys+" · enter inspect")) + "\n"
+		items = append(items, accentTxt.Render("filter"))
+		for _, k := range filterKeys {
+			items = append(items, subtleTxt.Render(k))
+		}
+		items = append(items, subtleTxt.Render("enter inspect"))
+		return m.renderHelpLines(items)
 	}
-	return " " + helpBar.Render(position+accentTxt.Render(m.view.label())+
-		subtleTxt.Render(fmt.Sprintf(" · scans %d · ↑↓ move · → inside folder · ← back · +/- scans · enter inspect · / filter · tab view · space path · s scan folder · d delete · o open · r rescan all · q quit",
-			m.displayedScans()))) + "\n"
+	items = append(items, accentTxt.Render(m.view.label()))
+	for _, hint := range []string{
+		fmt.Sprintf("scans %d", m.displayedScans()),
+		"↑↓ move",
+		"→ inside folder",
+		"← back",
+		"+/- scans",
+		"enter inspect",
+		"/ filter",
+		"tab view",
+		"space path",
+		"s scan folder",
+		"d delete",
+		"o open",
+		"r rescan all",
+		"q quit",
+	} {
+		items = append(items, subtleTxt.Render(hint))
+	}
+	return m.renderHelpLines(items)
+}
+
+// renderHelpLines wraps a list of key hints onto as many lines as the terminal
+// width requires, breaking only at ` · ` separators so a key and its label
+// stay together.
+func (m *Model) renderHelpLines(items []string) string {
+	maxW := 0
+	if m.width > 0 {
+		// One leading space plus helpBar's horizontal padding (1 on each side).
+		maxW = max(1, m.width-3)
+	}
+	var b strings.Builder
+	for _, line := range wrapHints(items, subtleTxt.Render(" · "), maxW) {
+		b.WriteString(" " + helpBar.Render(line) + "\n")
+	}
+	return b.String()
 }
 
 // filterKeys are the editing keys offered while the query has the keyboard.
 // The list's own letter keys are not, because they type into the query.
-const filterKeys = "↑↓ move · esc clear filter · ctrl+w delete word · tab back to list"
+var filterKeys = []string{
+	"↑↓ move",
+	"esc clear filter",
+	"ctrl+w delete word",
+	"tab back to list",
+}
 
 // renderQueryLine takes the blank line under the summaries while a filter is
 // being typed or is hiding rows, so the list does not lose a row to it.
@@ -483,16 +756,54 @@ func (m *Model) renderQueryLine() string {
 		return "\n"
 	}
 	q, pos := m.filter.query, m.filter.pos
-	text := string(q)
-	if m.filter.editing {
-		// The cursor sits on the rune it would insert before, or past the end.
-		under, after := " ", ""
-		if pos < len(q) {
-			under, after = string(q[pos]), string(q[pos+1:])
+	cells := make([]string, 0, len(q)+1)
+	cursorStyle := lipgloss.NewStyle().Reverse(true)
+	for i, r := range q {
+		s := string(r)
+		if m.filter.editing && i == pos {
+			s = cursorStyle.Render(s)
 		}
-		text = string(q[:pos]) + lipgloss.NewStyle().Reverse(true).Render(under) + after
+		cells = append(cells, s)
 	}
-	return " " + accentTxt.Render("/ ") + text + "\n"
+	if m.filter.editing && pos == len(q) {
+		// The cursor sits on the rune it would insert before, or past the end.
+		cells = append(cells, cursorStyle.Render(" "))
+	}
+
+	avail := 0
+	if m.width > 0 {
+		avail = max(1, m.width-3)
+	}
+	if avail == 0 {
+		return " " + accentTxt.Render("/ ") + strings.Join(cells, "") + "\n"
+	}
+
+	var lines []string
+	var cur strings.Builder
+	curW := 0
+	for _, cell := range cells {
+		w := lipgloss.Width(cell)
+		if curW > 0 && curW+w > avail {
+			lines = append(lines, cur.String())
+			cur.Reset()
+			curW = 0
+		}
+		cur.WriteString(cell)
+		curW += w
+	}
+	if cur.Len() > 0 || len(lines) == 0 {
+		lines = append(lines, cur.String())
+	}
+
+	var b strings.Builder
+	for i, line := range lines {
+		if i == 0 {
+			b.WriteString(" " + accentTxt.Render("/ ") + line + "\n")
+		} else {
+			b.WriteString("   " + line + "\n")
+		}
+	}
+	return b.String()
 }
 
 // displayedScans is how wide the window on screen actually is, which is the
@@ -505,33 +816,74 @@ func (m *Model) displayedScans() int {
 }
 
 func (m *Model) renderInspectHelp() string {
-	position := ""
+	var items []string
 	if len(m.entries) > 0 {
-		position = fmt.Sprintf("%d/%d · ", m.browse.cursor+1, len(m.entries))
+		items = append(items, subtleTxt.Render(fmt.Sprintf("%d/%d", m.browse.cursor+1, len(m.entries))))
 	}
 	if m.filter.editing {
-		return " " + helpBar.Render(position+accentTxt.Render("filter")+
-			subtleTxt.Render(" · "+filterKeys+" · enter open folder")) + "\n"
+		items = append(items, accentTxt.Render("filter"))
+		for _, k := range filterKeys {
+			items = append(items, subtleTxt.Render(k))
+		}
+		items = append(items, subtleTxt.Render("enter open folder"))
+		return m.renderHelpLines(items)
 	}
-	return " " + helpBar.Render(position+accentTxt.Render("inspect")+
-		subtleTxt.Render(" · ↑↓ move · enter open folder · ← back · / filter · esc leave · space path · o reveal · q quit")) + "\n"
+	items = append(items, accentTxt.Render("inspect"))
+	for _, hint := range []string{
+		"↑↓ move",
+		"enter open folder",
+		"← back",
+		"/ filter",
+		"esc leave",
+		"space path",
+		"o reveal",
+		"q quit",
+	} {
+		items = append(items, subtleTxt.Render(hint))
+	}
+	return m.renderHelpLines(items)
 }
 
-// visibleRows is how many table rows fit below the fixed chrome.
+// visibleRows is how many table rows fit below the rendered chrome. Measuring
+// the rendered blocks directly keeps scrolling aligned even when the header,
+// summaries, status line or help hints wrap onto extra lines.
 func (m *Model) visibleRows() int {
 	if m.height == 0 {
 		return 20
 	}
-	return max(1, m.height-chromeLines-len(m.results))
+	return m.visibleForChrome(
+		m.renderHeader(),
+		m.renderSummaries(),
+		m.renderQueryLine(),
+		m.renderColumnHeadings(m.pathWidth()),
+		m.renderFooter(m.renderHelp()),
+	)
 }
 
-// visibleEntries is how many inspect rows fit. The inspect screen carries a
-// single summary line however many roots were scanned.
+// visibleEntries is how many inspect rows fit below the rendered chrome.
 func (m *Model) visibleEntries() int {
 	if m.height == 0 {
 		return 20
 	}
-	return max(1, m.height-chromeLines)
+	return m.visibleForChrome(
+		m.renderHeader(),
+		m.renderInspectSummary(),
+		m.renderQueryLine(),
+		m.renderInspectHeadings(m.inspectLayout()),
+		m.renderFooter(m.renderInspectHelp()),
+	)
+}
+
+func (m *Model) visibleForChrome(blocks ...string) int {
+	if m.height == 0 {
+		return 20
+	}
+	chrome := 0
+	for _, b := range blocks {
+		chrome += lineCount(b)
+	}
+	// Reserve 1 for the trailing newline so lipgloss.Height stays within m.height.
+	return max(1, m.height-chrome-1)
 }
 
 func (m *Model) pathWidth() int {
@@ -539,15 +891,7 @@ func (m *Model) pathWidth() int {
 	if m.width == 0 {
 		return 48
 	}
-	return max(16, m.width-fixed)
-}
-
-func (m *Model) nameWidth() int {
-	fixed := colSize + colDelta + colTag + colBar + colShare + 5*(gutter/2) + 2
-	if m.width == 0 {
-		return 48
-	}
-	return max(16, m.width-fixed)
+	return max(1, m.width-fixed)
 }
 
 // inspectUsage totals what the inspected directory holds. It is summed from the
@@ -620,4 +964,115 @@ func spread(left, right string, width int) string {
 		gap = 1
 	}
 	return left + strings.Repeat(" ", gap) + right
+}
+
+// wrapHints packs styled items onto lines no wider than width, breaking only at
+// sep so a hint is never split mid-label. With width <= 0 everything stays on
+// one line.
+func wrapHints(items []string, sep string, width int) []string {
+	if len(items) == 0 {
+		return nil
+	}
+	if width <= 0 {
+		return []string{strings.Join(items, sep)}
+	}
+	sepW := lipgloss.Width(sep)
+	var lines []string
+	cur := ""
+	curW := 0
+	for _, item := range items {
+		w := lipgloss.Width(item)
+		if cur == "" {
+			cur = item
+			curW = w
+		} else if curW+sepW+w <= width {
+			cur += sep + item
+			curW += sepW + w
+		} else {
+			lines = append(lines, cur)
+			cur = item
+			curW = w
+		}
+	}
+	if cur != "" {
+		lines = append(lines, cur)
+	}
+	return lines
+}
+
+// wrapText wraps plain text to width, breaking on spaces first and falling back
+// to rune boundaries for unbroken tokens such as long paths.
+func wrapText(s string, width int) []string {
+	if width <= 0 || lipgloss.Width(s) <= width {
+		return []string{s}
+	}
+	words := strings.Fields(s)
+	if len(words) == 0 {
+		return []string{""}
+	}
+	var lines []string
+	cur := ""
+	curW := 0
+	for _, word := range words {
+		w := lipgloss.Width(word)
+		if w > width {
+			if cur != "" {
+				lines = append(lines, cur)
+				cur, curW = "", 0
+			}
+			chunks := splitToWidth(word, width)
+			lines = append(lines, chunks[:len(chunks)-1]...)
+			cur = chunks[len(chunks)-1]
+			curW = lipgloss.Width(cur)
+			continue
+		}
+		if cur == "" {
+			cur = word
+			curW = w
+		} else if curW+1+w <= width {
+			cur += " " + word
+			curW += 1 + w
+		} else {
+			lines = append(lines, cur)
+			cur = word
+			curW = w
+		}
+	}
+	if cur != "" {
+		lines = append(lines, cur)
+	}
+	return lines
+}
+
+func splitToWidth(s string, width int) []string {
+	var chunks []string
+	var cur strings.Builder
+	curW := 0
+	for _, r := range s {
+		rs := string(r)
+		w := lipgloss.Width(rs)
+		if curW > 0 && curW+w > width {
+			chunks = append(chunks, cur.String())
+			cur.Reset()
+			curW = 0
+		}
+		cur.WriteString(rs)
+		curW += w
+	}
+	if cur.Len() > 0 {
+		chunks = append(chunks, cur.String())
+	}
+	return chunks
+}
+
+func indent(prefix, block string) string {
+	lines := strings.Split(block, "\n")
+	for i, line := range lines {
+		lines[i] = prefix + line
+	}
+	return strings.Join(lines, "\n")
+}
+
+func lineCount(s string) int {
+	return strings.Count(s, "\n")
 }

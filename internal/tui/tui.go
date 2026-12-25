@@ -373,6 +373,7 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 }
 
 func (m *Model) handleDeleted(msg deletedMsg) tea.Cmd {
+	defer m.clampScroll()
 	m.state = stateTable
 	if msg.err != nil {
 		m.status = fmt.Sprintf("could not delete %s: %v", filepath.Base(msg.path), msg.err)
@@ -405,6 +406,10 @@ func (m *Model) rescanContaining(path string) tea.Cmd {
 }
 
 func (m *Model) handleKey(msg tea.KeyMsg) tea.Cmd {
+	// Status messages, filter bars and wrapped hints can change how many rows
+	// fit on screen, so keep the cursor inside the visible slice afterwards.
+	defer m.clampScroll()
+
 	// Inspect mode owns esc, which everywhere else quits the program.
 	switch m.state {
 	case stateConfirmDelete:
